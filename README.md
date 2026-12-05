@@ -84,3 +84,12 @@ web UI) plus the raw-device Python tools used to develop it.
 | 11 | Expression-pedal sweep: the missing ELF pedal flag |
 | 12 | Hardware report: silent even when off |
 | 13 | **Root cause: TWO_PI_FS 1000× too large (resolved)** |
+
+## License
+
+MIT — see [LICENSE](LICENSE). The kernel is clean-room (no Zoom code);
+the effect is built with the MIT-licensed
+[thammer/stomphacks](https://github.com/thammer/stomphacks) toolchain
+(build-time dependency, not included in this repo). Provenance and the
+required copyright notices are recorded in
+[THIRD_PARTY.md](THIRD_PARTY.md).
