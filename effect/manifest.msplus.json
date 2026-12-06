@@ -31,7 +31,7 @@
       "name": "Mode",
       "max": 100,
       "default": 0,
-      "explanation": "Filter output: LP (low-pass, the Traveler sound), BP (band-pass), HP (high-pass) or NOT (notch). Four detents.",
+      "explanation": "Filter output: LP (low-pass, the Traveler sound), BP (band-pass), HP (high-pass). Three detents.",
       "description": "Filter type: LP / BP / HP"
     },
     {

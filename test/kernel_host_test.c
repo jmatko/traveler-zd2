@@ -2,7 +2,7 @@
  *
  * Compiles the REAL kernel (with a stub _rcpsp) on the host and asserts the
  * properties that the TWO_PI_FS 1000x bug (notes/13) violated, plus the
- * multimode (LP/BP/HP/NOT) behaviour added in 1.10. Run:
+ * multimode (LP/BP/HP) behaviour added in 1.10. Run:
  *
  *   ./test/run_kernel_test.sh
  *

@@ -5,11 +5,10 @@
  * expression pedal sweeps the cutoff (assign it to the Cutoff knob); an
  * optional internal LFO adds the classic "traveler" wobble.
  *
- * Since the 1.10 update the filter has four outputs (Mode knob):
+ * Since the 1.10 update the filter has three outputs (Mode knob):
  *   LP   low-pass  (the original Traveler sound)
  *   BP   band-pass
  *   HP   high-pass
- *   NOT  notch     (LP + HP; the classic SVF "notch" tap)
  *
  * The math is a clean-room port of the standard resonant low-pass biquad
  * (see tools/prototype_ms20.py for the exact-math reference used to validate
@@ -47,7 +46,7 @@ extern float _rcpsp(float);
 #define Q_MIN      0.5f       /* lowest resonance     */
 #define Q_MAX      10.0f      /* highest resonance. TPT/SVF stays stable for
                                * Q well past this; 10 is already a screaming
-                               * MS20 ring and keeps the notch clean. */
+                               * MS20 ring. */
 #define CUT_SHAPE  0.5f       /* low-end compression of the pedal->cutoff curve (0 = pure log) */
 #define SWEEP_MAX  2500.0f    /* max LFO depth (Hz)   */
 #define RATE_MIN   0.05f      /* min LFO rate (Hz)    */
@@ -170,7 +169,7 @@ void SH_AUDIO_FN(void **instance, void **ctx)
      *     v3  = in - v1 - a1*v2
      *     v2' = a2*v3 + v2
      *     v1' = a2*v2' + a1*v2 + v1
-     *     HP  = in - v1 - a3*v2      LP = v1'   BP = v2'   NOT = in - a3*v2
+     *     HP  = in - v1 - a3*v2      LP = v1'   BP = v2'
      * Unconditionally stable at any cutoff/Q. tan(w0/2) via a 9-term Taylor
      * (w0/2 <= 0.79 rad, no divide, no libm); the single divide t needs is
      * FRCIP + 2 Newton steps (matches the rest of the kernel's style). */
@@ -179,7 +178,7 @@ void SH_AUDIO_FN(void **instance, void **ctx)
     float F  = u + u3*INV6 + u5*INV120 + u7*INV5040
              + u9*0.0000275573f;          /* 1/362880 */
     float k  = frcip(Q);                  /* k = 1/Q */
-    float g  = k * F;                     /* g = tan(w0/2) */
+    float g  = F;                         /* g = tan(w0/2) */
     float q0 = 1.0f + g * (g + k);        /* 1 + g*(g+k) */
     float t  = frcip(q0);                 /* 1/(1 + g*(g+k)) */
     t = t * (2.0f - q0 * t);              /* Newton x2 (no divide) */
@@ -192,7 +191,7 @@ void SH_AUDIO_FN(void **instance, void **ctx)
         float a = eff[i];
         float b = eff[i + SH_CH_B_OFFSET];
 
-        /* channel A: TPT SVF (LP -> BP -> HP, notch = LP + HP) */
+        /* channel A: TPT SVF (LP / BP / HP taps) */
         float v3A = a - v1A - a1 * v2A;   /* high-damp input */
         float v2p = a2 * v3A + v2A;       /* BP */
         float v1p = a2 * v2p + a1 * v2A + v1A;  /* LP */
