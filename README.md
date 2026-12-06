@@ -1,25 +1,26 @@
 # Traveler — Custom ZD2 Filter Effect
 
 A custom ZD2 effect for the **Zoom G3Xn** (and MS Plus) that emulates the
-**Korg AX1500G "Traveler"** low-pass filter — an emulation of the Keio
+**Korg AX1500G "Traveler"** filter — an emulation of the Keio
 Traveler F-1, the same LFO/filter engine Korg used on the MS20 / Polysix.
 Cutoff is expression-pedal controllable, with resonance and an LFO sweep.
 
 Built with the [thammer/stomphacks](https://github.com/thammer/stomphacks)
 clean-room toolchain (manifest + C kernel → `.ZD2` + `.ZIC`). The DSP is a
-2-pole resonant low-pass biquad (MS20 VCF character) with an optional LFO
+TPT state-variable filter with LP/BP/HP taps with an optional LFO
 wobble.
 
 > **Status:** the effect sound is built, host-validated, and installed on a
 > real G3Xn. See `notes/13-two-pi-fs-root-cause.md` for the final no-sound
 > root cause (a 1000× `TWO_PI_FS` constant) — fixed and hardware-confirmed.
 
-## The effect (4 knobs)
+## The effect (5 knobs)
 
 | Knob   | Range  | Maps to |
 |--------|--------|---------|
 | Cutoff | 0..100 | base cutoff 60 Hz .. 8 kHz (log). **Assign the expression pedal here.** |
-| Res    | 0..100 | resonance Q 0.5 .. 25 (the peaky MS20 sound) |
+| Res    | 0..100 | resonance Q 0.5 .. 10 |
+| Mode   | 0..100 | filter type: LP / BP / HP (snaps to nearest) |
 | Sweep  | 0..100 | LFO depth 0 .. ±2500 Hz (the "traveler" wobble) |
 | Rate   | 0..100 | LFO rate 0.05 .. 8 Hz |
 

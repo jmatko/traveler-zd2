@@ -1,7 +1,8 @@
 /* test/kernel_host_test.c — host-side regression test for effect/traveler.c
  *
  * Compiles the REAL kernel (with a stub _rcpsp) on the host and asserts the
- * properties that the TWO_PI_FS 1000x bug (notes/13) violated. Run:
+ * properties that the TWO_PI_FS 1000x bug (notes/13) violated, plus the
+ * multimode (LP/BP/HP/NOT) behaviour added in 1.10. Run:
  *
  *   ./test/run_kernel_test.sh
  *
@@ -11,8 +12,11 @@
  * Checks:
  *   1. effect OFF (fade=0): output bit-identical to the dry input
  *   2. effect ON, default knobs: finite, bounded, no clamping
- *   3. effect ON, extreme knobs (res=100, sweep=100, rate=100): stable for 10k blocks
- *   4. low-pass behaviour: 6 kHz strongly attenuated vs 110 Hz at default cutoff
+ *   3. effect ON, extreme knobs (res=100, sweep=100, rate=100, every mode):
+ *      stable for 10k blocks
+ *   4. LP mode: 6 kHz strongly attenuated vs 110 Hz at default cutoff
+ *   5. HP mode: 6 kHz passes, 110 Hz attenuated
+ *   6. BP mode: passes near the cutoff, attenuates far below and above
  */
 #include <stdio.h>
 #include <math.h>
@@ -32,11 +36,12 @@ static int failures = 0;
 
 static void reset(float *coeff, float *state, float *bus,
                   void **instance, void **ctx, float fade,
-                  float cut, float res, float swp, float rate)
+                  float cut, float res, float mode, float swp, float rate)
 {
     coeff[0] = fade;
     coeff[SH_PARAM_CUTOFF] = cut;
     coeff[SH_PARAM_RES]    = res;
+    coeff[SH_PARAM_MODE]   = mode;
     coeff[SH_PARAM_SWEEP]  = swp;
     coeff[SH_PARAM_RATE]   = rate;
     for (int i = 0; i < 16; i++) state[i] = 0.0f;
@@ -57,6 +62,28 @@ static void feed_tone(float *bus, float freq, long sample)
     }
 }
 
+/* run N blocks of a tone at `freq` with the given knob set, return the
+ * steady-state RMS of channel A (measured over the last half). */
+static float rms_at(float freq, float cut, float res, float mode,
+                    float swp, float rate, int nblocks)
+{
+    float coeff[9], state[16], bus[32];
+    void *instance[3], *ctx[9];
+    reset(coeff, state, bus, instance, ctx, 1.0f, cut, res, mode, swp, rate);
+    long sample = 0;
+    double acc = 0.0; int n = 0;
+    for (int blk = 0; blk < nblocks; blk++) {
+        feed_tone(bus, freq, sample); sample += SH_FRAMES;
+        Fx_SFX_Traveler(instance, ctx);
+        if (blk > nblocks / 2) {
+            float s = 0.0f;
+            for (int i = 0; i < SH_FRAMES; i++) s += bus[i] * bus[i];
+            acc += s / SH_FRAMES; n++;
+        }
+    }
+    return n ? sqrtf((float)(acc / n)) : 0.0f;
+}
+
 int main(void)
 {
     float coeff[9] = {0};
@@ -68,7 +95,7 @@ int main(void)
     {
         long sample = 0;
         float maxdiff = 0.0f; int nan = 0;
-        reset(coeff, state, bus, instance, ctx, 0.0f, 0.5f, 0.25f, 0.0f, 0.25f);
+        reset(coeff, state, bus, instance, ctx, 0.0f, 0.5f, 0.25f, 0.0f, 0.0f, 0.25f);
         for (int blk = 0; blk < 1000; blk++) {
             feed_tone(bus, 440.0f, sample); sample += SH_FRAMES;
             Fx_SFX_Traveler(instance, ctx);
@@ -91,7 +118,7 @@ int main(void)
     {
         long sample = 0;
         float peak = 0.0f; int nan = 0;
-        reset(coeff, state, bus, instance, ctx, 1.0f, 0.5f, 0.25f, 0.0f, 0.25f);
+        reset(coeff, state, bus, instance, ctx, 1.0f, 0.5f, 0.25f, 0.0f / 3.0f, 0.0f, 0.25f);
         for (int blk = 0; blk < 4000; blk++) {
             feed_tone(bus, 440.0f, sample); sample += SH_FRAMES;
             Fx_SFX_Traveler(instance, ctx);
@@ -105,46 +132,57 @@ int main(void)
         CHECK(peak > 0.05f, "output is not silent");
     }
 
-    printf("== 3. extreme knobs (res=100, sweep=100, rate=100): stable ==\n");
+    printf("== 3. extreme knobs (res=100, sweep=100, rate=100), every mode: stable ==\n");
     {
-        long sample = 0;
-        float peak = 0.0f; int nan = 0;
-        reset(coeff, state, bus, instance, ctx, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f);
-        for (int blk = 0; blk < 10000; blk++) {
-            feed_tone(bus, 100.0f, sample); sample += SH_FRAMES;
-            Fx_SFX_Traveler(instance, ctx);
-            for (int i = 0; i < 2 * SH_FRAMES; i++) {
-                if (!isfinite(bus[i])) nan++;
-                if (fabsf(bus[i]) > peak) peak = fabsf(bus[i]);
-            }
-        }
-        CHECK(nan == 0, "no non-finite samples at extremes");
-        CHECK(peak < 8.0f, "output bounded at extremes");
-    }
-
-    printf("== 4. low-pass behaviour at cut=0.5 (~376 Hz on the shaped curve) ==\n");
-    {
-        float rms_lo = 0.0f, rms_hi = 0.0f; int nb = 0;
-        for (float freq = 110.0f; freq <= 6000.0f + 1.0f; freq += 5890.0f) {
-            reset(coeff, state, bus, instance, ctx, 1.0f, 0.5f, 0.25f, 0.0f, 0.25f);
+        for (int m = 0; m < 4; m++) {
             long sample = 0;
-            for (int blk = 0; blk < 2000; blk++) {
-                feed_tone(bus, freq, sample); sample += SH_FRAMES;
+            float peak = 0.0f; int nan = 0;
+            reset(coeff, state, bus, instance, ctx, 1.0f, 0.5f, 1.0f,
+                  (float)m / 3.0f, 1.0f, 1.0f);
+            for (int blk = 0; blk < 10000; blk++) {
+                feed_tone(bus, 100.0f, sample); sample += SH_FRAMES;
                 Fx_SFX_Traveler(instance, ctx);
-                if (blk > 1500) {
-                    float s = 0.0f;
-                    for (int i = 0; i < 2 * SH_FRAMES; i++) s += bus[i] * bus[i];
-                    if (freq < 1000.0f) rms_lo += sqrtf(s / (2.0f * SH_FRAMES));
-                    else                 rms_hi += sqrtf(s / (2.0f * SH_FRAMES));
-                    nb++;
+                for (int i = 0; i < 2 * SH_FRAMES; i++) {
+                    if (!isfinite(bus[i])) nan++;
+                    if (fabsf(bus[i]) > peak) peak = fabsf(bus[i]);
                 }
             }
+            char msg[64];
+            snprintf(msg, sizeof msg, "mode %d: no non-finite samples", m);
+            CHECK(nan == 0, msg);
+            snprintf(msg, sizeof msg, "mode %d: output bounded", m);
+            CHECK(peak < 8.0f, msg);
         }
-        rms_lo /= nb / 2; rms_hi /= nb - nb / 2;
-        printf("  rms 110 Hz = %.3f, 6 kHz = %.3f\n", rms_lo, rms_hi);
-        CHECK(rms_lo > 0.1f, "low frequency passes");
-        CHECK(rms_hi < 0.15f * rms_lo, "high frequency strongly attenuated");
     }
+
+    printf("== 4. LP mode at cut=0.5 (~376 Hz): 6 kHz attenuated vs 110 Hz ==\n");
+    {
+        float lo = rms_at(110.0f, 0.5f, 0.25f, 0.0f, 0.0f, 0.25f, 3000);
+        float hi = rms_at(6000.0f, 0.5f, 0.25f, 0.0f, 0.0f, 0.25f, 3000);
+        printf("  rms 110 Hz = %.3f, 6 kHz = %.3f\n", lo, hi);
+        CHECK(lo > 0.1f, "low frequency passes");
+        CHECK(hi < 0.15f * lo, "high frequency strongly attenuated");
+    }
+
+    printf("== 5. HP mode at cut=0.5: 6 kHz passes, 110 Hz attenuated ==\n");
+    {
+        float lo = rms_at(110.0f, 0.5f, 0.25f, 1.0f, 0.0f, 0.25f, 3000);
+        float hi = rms_at(6000.0f, 0.5f, 0.25f, 1.0f, 0.0f, 0.25f, 3000);
+        printf("  rms 110 Hz = %.3f, 6 kHz = %.3f\n", lo, hi);
+        CHECK(hi > 0.1f, "high frequency passes in HP mode");
+        CHECK(lo < 0.5f * hi, "low frequency attenuated in HP mode");
+    }
+
+    printf("== 6. BP mode at cut=0.5: peak near cutoff, nulls away from it ==\n");
+    {
+        float at = rms_at(376.0f, 0.5f, 0.25f, 0.5f, 0.0f, 0.25f, 3000);
+        float lo = rms_at(110.0f, 0.5f, 0.25f, 0.5f, 0.0f, 0.25f, 3000);
+        float hi = rms_at(6000.0f, 0.5f, 0.25f, 0.5f, 0.0f, 0.25f, 3000);
+        printf("  rms 110 Hz = %.3f, 376 Hz = %.3f, 6 kHz = %.3f\n", lo, at, hi);
+        CHECK(at > lo, "near-cutoff louder than far below in BP mode");
+        CHECK(at > hi, "near-cutoff louder than far above in BP mode");
+    }
+
 
     printf(failures == 0 ? "ALL TESTS PASSED\n" : "%d TEST(S) FAILED\n", failures);
     return failures == 0 ? 0 : 1;

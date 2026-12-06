@@ -6,7 +6,7 @@
   "version": "1.00",
   "display": "TRAVELER",
   "badge": "SH",
-  "description": "Resonant low-pass filter emulating the Korg AX1500G / Keio Traveler F-1 (MS20-style VCF). Expression pedal sweeps the cutoff; an optional LFO adds the classic 'traveler' wobble.",
+  "description": "Resonant multimode filter (LP/BP/HP)",
   "dspload": 14,
   "kernel": "traveler.c",
   "state_bytes": 48,
@@ -27,6 +27,13 @@
       "max": 100,
       "default": 30,
       "explanation": "Resonance. Higher = peakier, more MS20-style ring at the cutoff."
+    },
+    {
+      "name": "Mode",
+      "max": 100,
+      "default": 0,
+      "explanation": "Filter output: LP (low-pass, the Traveler sound), BP (band-pass), HP (high-pass) or NOT (notch). Four detents.",
+      "description": "Filter type: LP / BP / HP"
     },
     {
       "name": "Sweep",
