@@ -17,6 +17,9 @@
  *   4. LP mode: 6 kHz strongly attenuated vs 110 Hz at default cutoff
  *   5. HP mode: 6 kHz passes, 110 Hz attenuated
  *   6. BP mode: passes near the cutoff, attenuates far below and above
+ *   7. silent input: output stays exactly zero (no self-oscillation)
+ *   8. LP frequency shape: -3 dB near cutoff, strong stopband, resonance peak
+ *      (regression for the unstable-TPT rewrite that rang like a sine wave)
  */
 #include <stdio.h>
 #include <math.h>
@@ -134,11 +137,11 @@ int main(void)
 
     printf("== 3. extreme knobs (res=100, sweep=100, rate=100), every mode: stable ==\n");
     {
-        for (int m = 0; m < 4; m++) {
+        for (int m = 0; m < 3; m++) {
             long sample = 0;
             float peak = 0.0f; int nan = 0;
             reset(coeff, state, bus, instance, ctx, 1.0f, 0.5f, 1.0f,
-                  (float)m / 3.0f, 1.0f, 1.0f);
+                  (float)m / 2.0f, 1.0f, 1.0f);
             for (int blk = 0; blk < 10000; blk++) {
                 feed_tone(bus, 100.0f, sample); sample += SH_FRAMES;
                 Fx_SFX_Traveler(instance, ctx);
@@ -183,6 +186,67 @@ int main(void)
         CHECK(at > hi, "near-cutoff louder than far above in BP mode");
     }
 
+
+    printf("== 7. silent input: output stays exactly zero (no self-oscillation) ==\n");
+    {
+        int nonzero = 0; float peak = 0.0f;
+        for (int m = 0; m < 3; m++) {
+            reset(coeff, state, bus, instance, ctx, 1.0f, 0.5f, 1.0f,
+                  (float)m / 2.0f, 0.0f, 0.25f);
+            for (int blk = 0; blk < 100000; blk++) {
+                for (int i = 0; i < 2 * SH_FRAMES; i++) bus[i] = 0.0f;
+                Fx_SFX_Traveler(instance, ctx);
+                for (int i = 0; i < 2 * SH_FRAMES; i++) {
+                    if (bus[i] != 0.0f) nonzero++;
+                    if (fabsf(bus[i]) > peak) peak = fabsf(bus[i]);
+                }
+            }
+            char msg[64];
+            snprintf(msg, sizeof msg, "mode %d: silent input stays silent", m);
+            CHECK(nonzero == 0, msg);
+        }
+        CHECK(peak == 0.0f, "no ringing from silence at max resonance");
+    }
+
+    printf("== 8. LP frequency shape: correct cutoff + damped resonance ==\n");
+    {
+        /* cut=0.5 -> fc ~ 376 Hz (default knobs, no LFO). */
+        float lo   = rms_at(110.0f,  0.5f, 0.0f, 0.0f, 0.0f, 0.25f, 3000);
+        float mid  = rms_at(376.0f,  0.5f, 0.0f, 0.0f, 0.0f, 0.25f, 3000);
+        float hi   = rms_at(6000.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.25f, 3000);
+        printf("  rms 110 = %.3f, 376 = %.3f, 6k = %.3f\n", lo, mid, hi);
+        CHECK(lo > 0.5f * mid, "passband flat below cutoff");
+        CHECK(mid < lo, "near -3 dB at cutoff");
+        CHECK(hi < 0.05f * lo, "stopband strongly attenuated");
+        /* Resonance: max res must boost the tone near cutoff vs res=0,
+         * and the boost must DECAY (bounded output, no endless ringing). */
+        float res0 = rms_at(376.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.25f, 3000);
+        float res1 = rms_at(376.0f, 0.5f, 1.0f, 0.0f, 0.0f, 0.25f, 3000);
+        printf("  rms @376 res=0: %.3f, res=1: %.3f\n", res0, res1);
+        CHECK(res1 > 2.0f * res0, "resonance peak audible at max Res");
+        /* transient decay: hit with a burst, then silence; energy must die */
+        {
+            float coeff2[9], state2[16], bus2[32];
+            void *inst2[3], *ctx2[9];
+            reset(coeff2, state2, bus2, inst2, ctx2, 1.0f, 0.5f, 1.0f, 0.0f, 0.0f, 0.25f);
+            long sample = 0;
+            for (int blk = 0; blk < 200; blk++) {
+                feed_tone(bus2, 376.0f, sample); sample += SH_FRAMES;
+                Fx_SFX_Traveler(inst2, ctx2);
+            }
+            double burst = 0.0;
+            for (int i = 0; i < SH_FRAMES; i++) burst += bus2[i] * bus2[i];
+            double tail = 0.0;
+            for (int blk = 0; blk < 2000; blk++) {
+                for (int i = 0; i < 2 * SH_FRAMES; i++) bus2[i] = 0.0f;
+                Fx_SFX_Traveler(inst2, ctx2);
+                if (blk > 1500)
+                    for (int i = 0; i < SH_FRAMES; i++) tail += bus2[i] * bus2[i];
+            }
+            printf("  burst energy = %.4f, tail energy = %.6f\n", burst, tail);
+            CHECK(tail < 0.001 * burst, "resonance decays after input stops");
+        }
+    }
 
     printf(failures == 0 ? "ALL TESTS PASSED\n" : "%d TEST(S) FAILED\n", failures);
     return failures == 0 ? 0 : 1;

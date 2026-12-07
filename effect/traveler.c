@@ -1,6 +1,6 @@
 /* effects/traveler/traveler.c - the Traveler multimode filter.
  *
- * A 2-pole resonant state-variable filter that emulates the Korg AX1500G
+ * A 2-pole resonant RBJ biquad filter that emulates the Korg AX1500G
  * "Traveler" expression effect (a Keio Traveler F-1 / MS20-style VCF). The
  * expression pedal sweeps the cutoff (assign it to the Cutoff knob); an
  * optional internal LFO adds the classic "traveler" wobble.
@@ -10,21 +10,20 @@
  *   BP   band-pass
  *   HP   high-pass
  *
- * The math is a clean-room port of the standard resonant low-pass biquad
+ * The math is a clean-room port of the standard RBJ cookbook biquads
  * (see tools/prototype_ms20.py for the exact-math reference used to validate
- * the response, resonance and stability), restructured as a TPT (two-pole
- * three-coefficients) state-variable core so one filter run feeds all four
- * taps. No Zoom code is involved.
+ * the response, resonance and stability). No Zoom code is involved.
  *
  * C6000 SAFE-DSP rules honoured (docs/building-effects.md):
  *   - leaf function: no calls, no stack, no callee-saved registers
- *   - no divide: the SVF feedback uses a hardware reciprocal + Newton
+ *   - no divide: the 1/a0 normalisation and 1/Q use a hardware reciprocal
+ *     + Newton refinement
  *   - no stdlib math: cos/sin of the (small) cutoff angle use Taylor series;
  *     the log cutoff mapping uses a polynomial
  *   - per-instance state lives in instance[2] (state_bytes = 48)
  *   - guard prologue + output clamp are mandatory (real pedal crashes)
  *
- * The SVF coefficients are recomputed every block (16 samples) from the
+ * The 5 biquad coefficients are recomputed every block (16 samples) from the
  * smoothed cutoff. The cutoff is one-pole smoothed per block (tau ~ 8 ms), so
  * the coefficients change by a tiny amount each block and the sweep is
  * zipper-free (the same smoothing trick the gain effect uses for level).
@@ -44,9 +43,9 @@ extern float _rcpsp(float);
 #define FC_MIN     60.0f      /* lowest cutoff (Hz)   */
 #define FC_MAX     8000.0f    /* highest cutoff (Hz)  */
 #define Q_MIN      0.5f       /* lowest resonance     */
-#define Q_MAX      10.0f      /* highest resonance. TPT/SVF stays stable for
-                               * Q well past this; 10 is already a screaming
-                               * MS20 ring. */
+#define Q_MAX      10.0f      /* highest resonance. RBJ is unconditionally
+                               * stable for Q < ~100; 10 is already a
+                               * screaming MS20 ring. */
 #define CUT_SHAPE  0.5f       /* low-end compression of the pedal->cutoff curve (0 = pure log) */
 #define SWEEP_MAX  2500.0f    /* max LFO depth (Hz)   */
 #define RATE_MIN   0.05f      /* min LFO rate (Hz)    */
@@ -67,12 +66,10 @@ extern float _rcpsp(float);
 #define BLOCK_FS   0.000362812f   /* 16/44100 : LFO phase step per block */
 
 /* state layout in instance[2] (48 bytes = 12 floats; the guard word lives at word 12, just past it):
- *   [0] v1 (LP integrator state, ch A)
- *   [1] v2 (BP integrator state, ch A)
- *   [2] v1 (LP integrator state, ch B)
- *   [3] v2 (BP integrator state, ch B)
- *   [4] fc_smooth (Hz)
- *   [5] lfo_phase (radians)
+ *   [0] x1_L  [1] x2_L  [2] y1_L  [3] y2_L   channel A biquad state
+ *   [4] x1_R  [5] x2_R  [6] y1_R  [7] y2_R   channel B biquad state
+ *   [8] fc_smooth (Hz)
+ *   [9] lfo_phase (radians)
  *   (the init guard is at state[SH_STATE_GUARD_WORD] = word state_bytes/4,
  *    so never use words >= 12)
  */
@@ -112,10 +109,10 @@ void SH_AUDIO_FN(void **instance, void **ctx)
     }
 
     /* ---- read state ----------------------------------------------------- */
-    float v1A = state[0], v2A = state[1];
-    float v1B = state[2], v2B = state[3];
-    float fc  = state[4];
-    float ph  = state[5];
+    float x1L = state[0], x2L = state[1], y1L = state[2], y2L = state[3];
+    float x1R = state[4], x2R = state[5], y1R = state[6], y2R = state[7];
+    float fc  = state[8];
+    float ph  = state[9];
     if (!(fc >= 0.0f && fc < 1e6f)) fc = 1000.0f;   /* fail safe */
     if (ph < 0.0f || ph > TWO_PI)   ph = 0.0f;
 
@@ -161,57 +158,45 @@ void SH_AUDIO_FN(void **instance, void **ctx)
     if (fc < 20.0f)     fc = 20.0f;
     if (fc > 11000.0f)  fc = 11000.0f;
 
-    /* ---- SVF coefficients from (fc, Q) ---------------------------------- */
+    /* ---- RBJ biquad coefficients from (fc, Q) --------------------------- */
     float w0 = TWO_PI_FS * fc;            /* w0 in [0.0028, 1.565] rad */
-    /* TPT SVF (Zavalishin): g = tan(w0/2), k = 1/Q,
-     *     t   = 1 / (1 + g*(g+k))
-     *     a1  = 1 - k*g*t   a2 = g*t   a3 = k*t
-     *     v3  = in - v1 - a1*v2
-     *     v2' = a2*v3 + v2
-     *     v1' = a2*v2' + a1*v2 + v1
-     *     HP  = in - v1 - a3*v2      LP = v1'   BP = v2'
-     * Unconditionally stable at any cutoff/Q. tan(w0/2) via a 9-term Taylor
-     * (w0/2 <= 0.79 rad, no divide, no libm); the single divide t needs is
-     * FRCIP + 2 Newton steps (matches the rest of the kernel's style). */
-    float u  = w0 * INV2;                 /* w0/2 in [0.0014, 0.79] */
-    float u2 = u*u, u3 = u2*u, u5 = u3*u2, u7 = u5*u2, u9 = u7*u2;
-    float F  = u + u3*INV6 + u5*INV120 + u7*INV5040
-             + u9*0.0000275573f;          /* 1/362880 */
-    float k  = frcip(Q);                  /* k = 1/Q */
-    float g  = F;                         /* g = tan(w0/2) */
-    float q0 = 1.0f + g * (g + k);        /* 1 + g*(g+k) */
-    float t  = frcip(q0);                 /* 1/(1 + g*(g+k)) */
-    t = t * (2.0f - q0 * t);              /* Newton x2 (no divide) */
-    float a1 = 1.0f - k * g * t;          /* LP feedback */
-    float a2 = g * t;                     /* integrator gain */
-    float a3 = k * t;                     /* HP damping feedback */
+    float w2 = w0*w0, w3 = w2*w0, w4 = w2*w2, w5 = w4*w0, w6 = w4*w2;
+    float cw = 1.0f - w2*INV2 + w4*INV24 - w6*INV720;   /* cos(w0) */
+    float sw = w0 - w3*INV6 + w5*INV120 - w6*w0*INV5040; /* sin(w0) */
+    if (sw < 0.0f) sw = 0.0f;             /* w0 >= 0 -> sin >= 0 */
+    float alpha = sw * INV2 * frcip(Q);   /* = sin(w0)/(2Q); 1/Q by FRCIP */
+
+    /* RBJ cookbook, constant-peak-gain family. The denominator is the same
+     * for all three modes; only the numerator changes:
+     *   LP: b = (1-cw)/2 * (1, 2, 1)
+     *   BP: b = alpha       * (1, 0, -1)
+     *   HP: b = (1+cw)/2 * (1, -2, 1)
+     * All unconditionally stable for Q < ~100 at 44.1 kHz. */
+    float b0, b1, b2;
+    float a0 = 1.0f + alpha;
+    float a1 = -2.0f * cw;
+    float a2 = 1.0f - alpha;
+    if      (m == 1) { b0 = alpha;          b1 = 0.0f;          b2 = -alpha; }
+    else if (m == 2) { b0 = 0.5f*(1.0f+cw); b1 = -(1.0f+cw);    b2 = 0.5f*(1.0f+cw); }
+    else             { b0 = 0.5f*(1.0f-cw); b1 = (1.0f-cw);     b2 = 0.5f*(1.0f-cw); }
+
+    /* 1/a0 by hardware FRCIP + 2 Newton steps (no divide). */
+    float r = frcip(a0);
+    r = r * (2.0f - a0 * r);
+    r = r * (2.0f - a0 * r);
+    b0 *= r; b1 *= r; b2 *= r; a1 *= r; a2 *= r;   /* a0 normalised to 1 */
 
     /* ---- per-sample filter, both channels -------------------------------- */
     for (i = 0; i < SH_FRAMES; i++) {
         float a = eff[i];
         float b = eff[i + SH_CH_B_OFFSET];
 
-        /* channel A: TPT SVF (LP / BP / HP taps) */
-        float v3A = a - v1A - a1 * v2A;   /* high-damp input */
-        float v2p = a2 * v3A + v2A;       /* BP */
-        float v1p = a2 * v2p + a1 * v2A + v1A;  /* LP */
-        float hpA = a - v1A - a3 * v2A;   /* HP tap (old states) */
-        v2A = v2p; v1A = v1p;
-        float ya;
-        if      (m == 1) ya = v2p;
-        else if (m == 2) ya = hpA;
-        else ya = v1p;  /* LP */
-
+        /* channel A */
+        float ya = b0*a + b1*x1L + b2*x2L - a1*y1L - a2*y2L;
+        x2L = x1L; x1L = a; y2L = y1L; y1L = ya;
         /* channel B */
-        float v3B = b - v1B - a1 * v2B;
-        float v2pB = a2 * v3B + v2B;
-        float v1pB = a2 * v2pB + a1 * v2B + v1B;
-        float hpB = b - v1B - a3 * v2B;   /* HP tap (old states) */
-        v2B = v2pB; v1B = v1pB;
-        float yb;
-        if      (m == 1) yb = v2pB;
-        else if (m == 2) yb = hpB;
-        else yb = v1pB;  /* LP */
+        float yb = b0*b + b1*x1R + b2*x2R - a1*y1R - a2*y2R;
+        x2R = x1R; x1R = b; y2R = y1R; y1R = yb;
 
         /* bypass crossfade: dry*(1-fade) + wet*fade */
         a = a*(1.0f - fade) + ya*fade;
@@ -226,8 +211,8 @@ void SH_AUDIO_FN(void **instance, void **ctx)
     }
 
     /* ---- write state back ----------------------------------------------- */
-    state[0] = v1A; state[1] = v2A;
-    state[2] = v1B; state[3] = v2B;
-    state[4] = fc;
-    state[5] = ph;
+    state[0] = x1L; state[1] = x2L; state[2] = y1L; state[3] = y2L;
+    state[4] = x1R; state[5] = x2R; state[6] = y1R; state[7] = y2R;
+    state[8] = fc;
+    state[9] = ph;
 }
