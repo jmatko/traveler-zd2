@@ -10,6 +10,17 @@ For the collaborator working on uploading the effect to the G3Xn.
 The ZD2 + ZIC pair is the upload unit. The ZIC must be uploaded with the same
 filename stem as the ZD2 (the pedal associates them by filename).
 
+## G3Xn: no .ZIC companion (2026-12-08)
+
+Hardware-confirmed: the G3Xn installs the `.ZD2` alone. Stock G3Xn effects
+carry the icon inside the `.ZD2`'s own `ICON` chunk (182-B 1-bpp BMP @128);
+the stock G3Xn library ships zero companion `.ZIC` files. The `.ZIC` files
+in `GL/ZIC/` belong to the MS family screens. A stray `.ZIC` uploaded to a
+G3Xn is ignored by the pedal (and shows as "(protected)" in the web UI —
+that label is the web tool's own guard, not a pedal error). See
+`notes/16-g3xn-no-zic.md`. The steps below (upload `.ZIC` first) apply only
+to MS Plus-family pedals.
+
 ## How ZD2 install works (from zoom-zt2 + stomphacks)
 Installing an effect is NOT just copying the file. It has three parts:
 1. Upload the `.ZIC` icon file.

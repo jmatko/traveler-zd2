@@ -22,7 +22,7 @@ expression pedal.
 - `stomphacks/effects/traveler/manifest.json` — identity + 4 knobs.
 - `files/XXTRVL_g3xn.ZD2` — G3Xn-targeted effect (target 0x91), CRC valid.
 - `files/XXTRVL_msplus.ZD2` — MS Plus-targeted effect (target 0x90).
-- `files/XXTRVL.ZIC` — companion icon.
+- `files/XXTRVL.ZIC` — companion icon (MS Plus only; G3Xn needs none, see notes/16).
 - `tools/set_target.py` — sets the ZD2 target bitfield + recomputes CRC.
 - `tools/prototype_ms20.py` — exact-math reference for the filter.
 - `notes/01-filter-design.md` — the DSP design.

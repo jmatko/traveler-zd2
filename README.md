@@ -29,7 +29,7 @@ wobble.
 ```
 effect/     traveler.c (C6000 kernel) + traveler_diag.c (diagnostic kernel)
             + manifest.msplus.json / manifest.g3xn.json / manifest.g3xn.diag.json
-files/      built deliverables: files/g3xn/XXTRVL.ZD2 (+.ZIC), files/msplus/XXTRVL.ZD2 (+.ZIC),
+files/      built deliverables: files/g3xn/XXTRVL.ZD2, files/msplus/XXTRVL.ZD2 (+.ZIC),
             files/g3xn/XXDIAG.ZD2 (diagnostic variant)
 build.sh        builds both targets with the stomphacks toolchain
 build_diag.sh   builds the diagnostic kernel
@@ -62,9 +62,12 @@ Outputs: `files/g3xn/XXTRVL.ZD2` (stock G3Xn layout) and
 
 ## Installing on a pedal
 
-Installing an effect is a three-step file operation on the pedal's file
-system (upload `.ZIC`, upload `.ZD2`, then add the effect to
-`FLST_SEQ.ZT2` and re-upload it) — see `notes/02-upload-handoff.md`.
+Installing an effect is a two-step file operation on the pedal's file
+system: upload the `.ZD2`, then add the effect to `FLST_SEQ.ZT2` and
+re-upload it. **No `.ZIC` is needed for the G3Xn** — stock G3Xn effects
+(533/533) carry their icon inside the `.ZD2`'s own `ICON` chunk, and the
+stock G3Xn library ships zero companion `.ZIC` files. (`.ZIC` companions
+belong to the MS Plus family; the `files/msplus/` variant keeps one.)
 
 The companion repo **[jmatko/zoom-zt2-web](https://github.com/jmatko/zoom-zt2-web)**
 contains the WebMIDI implementation of that protocol (the upload/download
@@ -85,6 +88,8 @@ web UI) plus the raw-device Python tools used to develop it.
 | 11 | Expression-pedal sweep: the missing ELF pedal flag |
 | 12 | Hardware report: silent even when off |
 | 13 | **Root cause: TWO_PI_FS 1000× too large (resolved)** |
+| 15 | G3Xn ICON orientation: top-down + fix (hardware-confirmed) |
+| 16 | **G3Xn needs no .ZIC; removed from files/g3xn** |
 
 ## License
 
